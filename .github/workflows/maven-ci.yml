@@ -1,0 +1,80 @@
+name: Maven CI - Build and Test
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: maven
+        
+    - name: Build with Maven
+      run: mvn clean install
+      
+    - name: Start Spring Boot application
+      run: |
+        mvn spring-boot:run &
+        APP_PID=$!
+        echo "Application PID: $APP_PID"
+        
+        # Wait for application to start (max 60 seconds)
+        echo "Waiting for application to start..."
+        for i in {1..60}; do
+          if curl -s http://localhost:8080/actuator/health > /dev/null 2>&1; then
+            echo "Application started successfully!"
+            break
+          fi
+          if [ $i -eq 60 ]; then
+            echo "Application failed to start within 60 seconds"
+            kill $APP_PID 2>/dev/null || true
+            exit 1
+          fi
+          sleep 1
+        done
+        
+        # Verify health endpoint
+        echo "Verifying health endpoint..."
+        HEALTH_STATUS=$(curl -s http://localhost:8080/actuator/health | grep -o '"status":"UP"')
+        if [ -z "$HEALTH_STATUS" ]; then
+          echo "Health check failed!"
+          kill $APP_PID 2>/dev/null || true
+          exit 1
+        fi
+        echo "Health check passed!"
+        
+        # Verify API endpoint
+        echo "Verifying API endpoint..."
+        API_RESPONSE=$(curl -s http://localhost:8080/api/users | grep -o '"success":true')
+        if [ -z "$API_RESPONSE" ]; then
+          echo "API endpoint test failed!"
+          kill $APP_PID 2>/dev/null || true
+          exit 1
+        fi
+        echo "API endpoint test passed!"
+        
+        # Stop the application
+        echo "Stopping application..."
+        kill $APP_PID 2>/dev/null || true
+        wait $APP_PID 2>/dev/null || true
+        echo "Application stopped successfully!"
+        
+    - name: Upload build artifacts
+      if: success()
+      uses: actions/upload-artifact@v4
+      with:
+        name: microservice-jar
+        path: target/*.jar
+        retention-days: 7
